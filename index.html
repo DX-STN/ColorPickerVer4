@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Color Picker 簡易版 ver4</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      padding: 16px;
+      font-size: 16px;
+      background-color: #f5f5f5;
+    }
+    h1 {
+      font-size: 20px;
+      margin: 0 0 12px;
+    }
+    h2 {
+      font-size: 18px;
+      margin: 16px 0 8px;
+    }
+    label {
+      display: inline-block;
+      margin: 4px 0;
+    }
+    input[type="file"],
+    input[type="number"],
+    input[type="range"],
+    button {
+      font-size: 14px;
+      padding: 4px 6px;
+      box-sizing: border-box;
+    }
+    input[type="number"] {
+      width: 60px;
+    }
+    .slider-row {
+      margin: 4px 0;
+    }
+    .slider-row span {
+      display: inline-block;
+      width: 70px;
+      font-size: 13px;
+    }
+    #canvasWrapper {
+      margin: 12px 0;
+      text-align: center;
+    }
+    canvas {
+      border: 1px solid #ccc;
+      max-width: 100%;
+      touch-action: none;
+      background: #eee;
+    }
+    #info,
+    #sizeInfo,
+    #estimatedSizeInfo,
+    #errorInfo,
+    #backupInfo {
+      font-size: 13px;
+      margin-top: 4px;
+      white-space: pre-line;
+    }
+    #errorInfo {
+      color: #c00;
+    }
+    #rangeArea,
+    #backupArea {
+      margin-top: 16px;
+      padding: 8px;
+      background-color: #fff;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Color Picker 簡易版 ver4</h1>
+
+  <div>
+    <label>
+      画像を選択:
+      <input type="file" id="imageInput" accept="image/*">
+    </label>
+  </div>
+
+  <div id="canvasWrapper">
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <div id="info">
+    画像を読み込んでから、キャンバスをタップするとその位置の色を取得します。
+    スライダーまたは数値入力で範囲を指定すると、キャンバス上に枠が表示されます。
+  </div>
+
+  <div id="rangeArea">
+    <h2>選択範囲の指定</h2>
+
+    <div class="slider-row">
+      <span>縦開始(Y1)</span>
+      <input type="range" id="yStartRange" min="1" max="152" value="1">
+      <input type="number" id="yStartInput" min="1" max="152" value="1">
+    </div>
+    <div class="slider-row">
+      <span>縦終了(Y2)</span>
+      <input type="range" id="yEndRange" min="1" max="152" value="50">
+      <input type="number" id="yEndInput" min="1" max="152" value="50">
+    </div>
+
+    <div class="slider-row">
+      <span>横開始(X1)</span>
+      <input type="range" id="xStartRange" min="1" max="152" value="1">
+      <input type="number" id="xStartInput" min="1" max="152" value="1">
+    </div>
+    <div class="slider-row">
+      <span>横終了(X2)</span>
+      <input type="range" id="xEndRange" min="1" max="152" value="50">
+      <input type="number" id="xEndInput" min="1" max="152" value="50">
+    </div>
+
+    <button id="updateRangeBtn">この範囲でサイズ計算</button>
+    <div id="sizeInfo"></div>
+    <div id="estimatedSizeInfo"></div>
+    <div id="errorInfo"></div>
+  </div>
+
+  <div id="backupArea">
+    <h2>範囲内ピクセルのバックアップ</h2>
+    <p style="margin:4px 0;">
+      選択範囲内の各ピクセルの位置(x, y)と色(r, g, b)をJSON形式で保存します。
+      最大 152×152 ピクセルまで（範囲の値は1〜152）。
+    </p>
+    <button id="backupBtn">選択範囲をJSONで保存</button>
+    <div id="backupInfo"></div>
+  </div>
+
+  <script>
+    // スライダーで扱う最大値（1〜152）
+    const MAX_VALUE = 152;
+
+    const imageInput = document.getElementById('imageInput');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    // スライダーと数値入力
+    const yStartRange = document.getElementById('yStartRange');
+    const yEndRange   = document.getElementById('yEndRange');
+    const xStartRange = document.getElementById('xStartRange');
+    const xEndRange   = document.getElementById('xEndRange');
+
+    const yStartInput = document.getElementById('yStartInput');
+    const yEndInput   = document.getElementById('yEndInput');
+    const xStartInput = document.getElementById('xStartInput');
+    const xEndInput   = document.getElementById('xEndInput');
+
+    const updateRangeBtn = document.getElementById('updateRangeBtn');
+    const sizeInfo = document.getElementById('sizeInfo');
+    const estimatedSizeInfo = document.getElementById('estimatedSizeInfo');
+    const errorInfo = document.getElementById('errorInfo');
+
+    const backupBtn = document.getElementById('backupBtn');
+    const backupInfo = document.getElementById('backupInfo');
+
+    let img = null;
+    let imgWidth = 0;
+    let imgHeight = 0;
+
+    // 画像読み込みと描画
+    imageInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const image = new Image();
+        image.onload = () => {
+          img = image;
+          imgWidth = img.width;
+          imgHeight = img.height;
+
+          canvas.width = imgWidth;
+          canvas.height = imgHeight;
+
+          drawCanvasWithSelection();
+          errorInfo.textContent = '';
+
+          console.log('画像読み込み成功', imgWidth, imgHeight);
+        };
+        image.onerror = () => {
+          img = null;
+          imgWidth = 0;
+          imgHeight = 0;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          errorInfo.textContent = '画像の読み込みに失敗しました。別の画像を試してください。';
+          alert('画像の読み込みに失敗しました。');
+        };
+        image.src = ev.target.result;
+      };
+      reader.onerror = () => {
+        alert('ファイルの読み込みに失敗しました。');
+      };
+      reader.readAsDataURL(file);
+    });
+
+    // スライダーと数値入力の同期用ヘルパー
+    function clampValue(v) {
+      let n = parseInt(v, 10);
+      if (isNaN(n)) n = 1;
+      if (n < 1) n = 1;
+      if (n > MAX_VALUE) n = MAX_VALUE;
+      return n;
+    }
+
+    function syncRangeAndInput(rangeEl, inputEl, newValue) {
+      const v = clampValue(newValue);
+      rangeEl.value = v;
+      inputEl.value = v;
+    }
+
+    function getSelectionRaw() {
+      const y1 = clampValue(yStartInput.value);
+      const y2 = clampValue(yEndInput.value);
+      const x1 = clampValue(xStartInput.value);
+      const x2 = clampValue(xEndInput.value);
+      return { y1, y2, x1, x2 };
+    }
+
+    function getSelectionNormalized() {
+      const { y1, y2, x1, x2 } = getSelectionRaw();
+      const top = Math.min(y1, y2) - 1;    // 1始まり → 0始まりへ
+      const bottom = Math.max(y1, y2) - 1;
+      const left = Math.min(x1, x2) - 1;
+      const right = Math.max(x1, x2) - 1;
+
+      const width = right - left + 1;
+      const height = bottom - top + 1;
+
+      return { top, bottom, left, right, width, height };
+    }
+
+    // キャンバスの再描画（画像 + 選択枠）
+    function drawCanvasWithSelection() {
+      if (!img) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0);
+
+      const sel = getSelectionNormalized();
+
+      if (sel.width > 0 && sel.height > 0) {
+        const x = sel.left;
+        const y = sel.top;
+        const w = sel.width;
+        const h = sel.height;
+
+        // 枠の描画（半透明）
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 0, 0, 0.9)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+        ctx.fillStyle = 'rgba(255, 0, 0, 0.15)';
+        ctx.fillRect(x, y, w, h);
+        ctx.restore();
+      }
+    }
+
+    // 範囲情報とファイルサイズ見積もり表示
+    function estimateJsonSize(width, height) {
+      const pixels = width * height;
+      if (pixels <= 0) return 0;
+      const base = '{"x":0,"y":0,"r":255,"g":255,"b":255},';
+      return pixels * base.length + 2;
+    }
+
+    function toReadableSize(bytes) {
+      if (bytes < 1024) return bytes + ' バイト';
+      const kb = bytes / 1024;
+      if (kb < 1024) return kb.toFixed(1) + ' KB';
+      const mb = kb / 1024;
+      return mb.toFixed(2) + ' MB';
+    }
+
+    function updateRangeInfo() {
+      if (!img) {
+        sizeInfo.textContent = '画像を読み込んでから範囲を指定してください。';
+        estimatedSizeInfo.textContent = '';
+        errorInfo.textContent = '';
+        drawCanvasWithSelection();
+        return;
+      }
+
+      const sel = getSelectionNormalized();
+
+      // 画像範囲外にはみ出していないか（1〜152の範囲指定なので、画像より大きい場合もあり得る）
+      let x = sel.left;
+      let y = sel.top;
+      let w = sel.width;
+      let h = sel.height;
+
+      if (x < 0) x = 0;
+      if (y < 0) y = 0;
+      if (x + w > imgWidth)  w = Math.max(0, imgWidth  - x);
+      if (y + h > imgHeight) h = Math.max(0, imgHeight - y);
+
+      const pixels = w * h;
+
+      sizeInfo.textContent =
+        '選択範囲(0始まり座標): 左上(' + x + ', ' + y + '), 幅 ' + w +
+        ' × 高さ ' + h + ' ピクセル\n' +
+        'ピクセル数: ' + pixels + ' 個';
+
+      const approx = estimateJsonSize(w, h);
+      estimatedSizeInfo.textContent =
+        '想定JSONサイズ(おおよそ): ' + toReadableSize(approx);
+
+      errorInfo.textContent = '';
+
+      drawCanvasWithSelection();
+    }
+
+    // スライダーと入力のイベント設定
+    function bindSliderAndInput(rangeEl, inputEl) {
+      rangeEl.addEventListener('input', () => {
+        syncRangeAndInput(rangeEl, inputEl, rangeEl.value);
+        updateRangeInfo();
+      });
+      inputEl.addEventListener('input', () => {
+        syncRangeAndInput(rangeEl, inputEl, inputEl.value);
+        updateRangeInfo();
+      });
+      inputEl.addEventListener('change', () => {
+        syncRangeAndInput(rangeEl, inputEl, inputEl.value);
+        updateRangeInfo();
+      });
+    }
+
+    bindSliderAndInput(yStartRange, yStartInput);
+    bindSliderAndInput(yEndRange,   yEndInput);
+    bindSliderAndInput(xStartRange, xStartInput);
+    bindSliderAndInput(xEndRange,   xEndInput);
+
+    updateRangeBtn.addEventListener('click', updateRangeInfo);
+
+    // バックアップ保存
+    backupBtn.addEventListener('click', () => {
+      if (!img) {
+        alert('先に画像を読み込んでください。');
+        return;
+      }
+
+      const sel = getSelectionNormalized();
+      let x = sel.left;
+      let y = sel.top;
+      let w = sel.width;
+      let h = sel.height;
+
+      // 画像範囲内に収める
+      if (x < 0) x = 0;
+      if (y < 0) y = 0;
+      if (x + w > imgWidth)  w = Math.max(0, imgWidth  - x);
+      if (y + h > imgHeight) h = Math.max(0, imgHeight - y);
+
+      if (w <= 0 || h <= 0) {
+        alert('有効な選択範囲が画像内にありません。範囲を調整してください。');
+        return;
+      }
+
+      // スライダー上の制限としては 1〜152 なので、実質 152×152 以下
+      if (w > MAX_VALUE || h > MAX_VALUE) {
+        alert('選択範囲は最大 ' + MAX_VALUE + ' × ' + MAX_VALUE + ' ピクセルまでにしてください。');
+        return;
+      }
+
+      const pixelsCount = w * h;
+      const approxBytes = estimateJsonSize(w, h);
+      const approxLabel = toReadableSize(approxBytes);
+
+      const ok = confirm(
+        '選択範囲内ピクセル数: ' + pixelsCount + ' 個\n' +
+        '想定JSONサイズ(おおよそ): ' + approxLabel + '\n\n' +
+        'この範囲をJSONでバックアップしますか？\n\n' +
+        '端末のストレージ状況によっては、保存に時間がかかったり失敗する可能性があります。'
+      );
+      if (!ok) return;
+
+      try {
+        const imageData = ctx.getImageData(x, y, w, h);
+        const data = imageData.data;
+        const arr = [];
+        let idx = 0;
+
+        for (let yy = 0; yy < h; yy++) {
+          for (let xx = 0; xx < w; xx++) {
+            const r = data[idx];
+            const g = data[idx + 1];
+            const b = data[idx + 2];
+            arr.push({
+              x: x + xx,
+              y: y + yy,
+              r,
+              g,
+              b
+            });
+            idx += 4;
+          }
+        }
+
+        const backupObj = {
+          type: 'PixelColorBackup',
+          createdAt: new Date().toISOString(),
+          imageSize: { width: imgWidth, height: imgHeight },
+          selection: { x, y, width: w, height: h },
+          sourceSelectionRaw: getSelectionRaw(),
+          pixels: arr
+        };
+
+        const jsonText = JSON.stringify(backupObj);
+        const blob = new Blob([jsonText], { type: 'application/json' });
+        const sizeBytes = blob.size;
+        const sizeLabel = toReadableSize(sizeBytes);
+
+        const now = new Date();
+        const Y = now.getFullYear();
+        const M = String(now.getMonth() + 1).padStart(2, '0');
+        const D = String(now.getDate()).padStart(2, '0');
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        const fileName = 'PixelColorBackup_' + Y + M + D + '-' + hh + mm + '.json';
+
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+
+        backupInfo.textContent =
+          'バックアップを保存しました。\n' +
+          'ファイル名: ' + fileName + '\n' +
+          '実際のJSONサイズ: ' + sizeLabel;
+      } catch (e) {
+        console.error(e);
+        alert(
+          'バックアップ保存中にエラーが発生しました。\n' +
+          'ストレージ不足やメモリ不足の可能性があります。\n\n' +
+          '・ダウンロードフォルダなどの不要なファイルを削除してストレージを増やす\n' +
+          '・スライダーで範囲を小さくしてから、もう一度お試しください。'
+        );
+      }
+    });
+
+    // クリックで単一ピクセルの色取得
+    canvas.addEventListener('click', (e) => {
+      if (!img) return;
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      const x = Math.floor((e.clientX - rect.left) * scaleX);
+      const y = Math.floor((e.clientY - rect.top) * scaleY);
+      const pixel = ctx.getImageData(x, y, 1, 1).data;
+      const r = pixel[0];
+      const g = pixel[1];
+      const b = pixel[2];
+      alert('座標(' + x + ', ' + y + ') の色\nR: ' + r + ', G: ' + g + ', B: ' + b);
+    });
+
+    // 初期描画
+    drawCanvasWithSelection();
+  </script>
+</body>
+</html>
